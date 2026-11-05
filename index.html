@@ -66,7 +66,7 @@
         <div>
           <div class="badge">Phoenix Home Remodeling &bull; Enterprise Mode</div>
           <h1>EXIF + IPTC batch editor</h1>
-          <p>Filename is the source of truth. Headline is automatically branded, and city/service are detected from the filename.</p>
+          <p>Filename is the source of truth. Headline is automatically branded, and city/service are detected from the filename. Person workflows (e.g. Jeremy Maher) use the person's home city for GPS.</p>
         </div>
         <div class="row">
           <button class="btn secondary" id="loadDemoBtn">Load demo values</button>
@@ -91,6 +91,7 @@
               <option value="city-paa">City PAA (6 images)</option>
               <option value="brand-paa">Brand PAA (6 images)</option>
               <option value="video-thumbnail">Video Thumbnail (2 images)</option>
+              <option value="person-profile">Person / Author Profile (e.g. Jeremy Maher wiki)</option>
             </select>
           </label>
           <label>Copyright year
@@ -191,7 +192,7 @@
             Choose images
             <input id="fileInput" type="file" accept="image/jpeg,.jpg,.jpeg,image/png,.png" multiple hidden />
           </label>
-          <div class="hint" style="margin-top:12px;">City PAA / Brand PAA expects 6 images. Video Thumbnail expects 2 images: one Portrait and one Landscape, each using a different keyword variation (e.g. Remodeling Contractor and Renovation Contractor).</div>
+          <div class="hint" style="margin-top:12px;">Person / Author Profile accepts any number of images whose filenames contain the person's name (e.g. jeremy-maher-with-family.jpeg). City PAA / Brand PAA expects 6 images. Video Thumbnail expects 2 images: one Portrait and one Landscape, each using a different keyword variation (e.g. Remodeling Contractor and Renovation Contractor).</div>
         </div>
         <div class="row" style="margin-top:14px;">
           <button class="btn secondary" id="clearFilesBtn">Clear images</button>
@@ -235,6 +236,18 @@
           new RegExp(`\\b(?:${TRADE_WORDS})\\b.{0,40}?\\b(?:${WORK_WORDS})\\w*\\b`)
         ] }
     ];
+    // NEW: person / author profile workflow. Filenames for these campaigns are
+    // name slugs ("1 jeremy-maher-author-remodel-without-regret.jpeg",
+    // "Jeremy Maher and wife.jpeg") with no city or service in them, so the
+    // profile supplies the city used for GPS. Add more people here as needed.
+    const PERSON_PROFILES = [
+      { name: 'Jeremy Maher', city: 'Chandler', targetUrl: 'https://jeremymaher.wiki' }
+    ];
+    function getPersonFromFile(fileName) {
+      const n = normalizeForMatch(cleanName(fileName));
+      return PERSON_PROFILES.find(p => n.includes(normalizeForMatch(p.name))) || null;
+    }
+    const isPersonWorkflow = () => els.workflowType.value === 'person-profile';
     const DEVICES = [
       { make: 'Apple', model: 'iPhone 11' },
       { make: 'Apple', model: 'iPhone 13' },
@@ -271,13 +284,24 @@
       return String(fileName || '').replace(/\.[^/.]+$/, '');
     }
     function cleanName(fileName) {
-      return stripExtension(fileName).replace(/^\d+-/, '').trim();
+      return stripExtension(fileName).replace(/^\d+[\s_-]+/, '').trim();
     }
     function normalizeForMatch(text) {
       return String(text || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
     }
+    // Slug-style names (no spaces, words joined by - or _) are turned into
+    // readable title case: "jeremy-maher-with-family" -> "Jeremy Maher With Family".
+    // Names that already contain spaces are left exactly as typed.
+    const SMALL_WORDS = new Set(['a','an','and','as','at','but','by','for','in','of','on','or','the','to','with']);
+    function humanizeSlug(text) {
+      if (/\s/.test(text) || !/[-_]/.test(text)) return text;
+      return text.split(/[-_]+/).filter(Boolean).map((w, i) => {
+        const lw = w.toLowerCase();
+        return i > 0 && SMALL_WORDS.has(lw) ? lw : lw.charAt(0).toUpperCase() + lw.slice(1);
+      }).join(' ');
+    }
     function buildHeadline(fileName) {
-      const base = cleanName(fileName);
+      const base = humanizeSlug(cleanName(fileName));
       const branded = `${base} | Phoenix Home Remodeling`;
       return branded.length <= 256 ? branded : base;
     }
@@ -285,12 +309,14 @@
     // "Who is the best ..." phrasing. Sample accepted: "Best remodeling contractor in Phoenix"
     function getImageType(fileName) {
       const name = normalizeForMatch(fileName);
+      if (isPersonWorkflow() && getPersonFromFile(fileName)) return 'person';
       if (name.includes('thumbnail')) return 'thumbnail';
       // FIX: thumbnails don't always carry the word "thumbnail". Portrait /
       // Landscape only ever appear on thumbnails, so treat them as the signal.
       if (/\b(portrait|landscape)\b/.test(name)) return 'thumbnail';
       if (name.includes('who is')) return 'paa';
       if (/(^|\s)(best|top)(\s|$)/.test(name)) return 'paa';
+      if (getPersonFromFile(fileName)) return 'person';
       return 'unknown';
     }
     // Thumbnail role helpers. Each returns every role the filename could fill,
@@ -352,6 +378,9 @@
           return city;
         }
       }
+      // Person files carry no city in the name: fall back to the profile's city.
+      const person = getPersonFromFile(fileName);
+      if (person) return person.city;
       return '';
     }
     function getServiceFromFile(fileName) {
@@ -454,6 +483,14 @@
       if (!state.files.length) issues.push('Add images before processing.');
       if ((workflow === 'city-paa' || workflow === 'brand-paa') && state.files.length !== 6)
         issues.push(`This workflow requires exactly 6 images (found ${state.files.length}).`);
+      if (workflow === 'person-profile') {
+        for (const entry of state.files) {
+          if (!getPersonFromFile(entry.file.name))
+            issues.push(`Person workflow: filename must contain a known person's name (${PERSON_PROFILES.map(p => p.name).join(', ')}): ${entry.file.name}`);
+        }
+      }
+      if (workflow !== 'person-profile' && state.files.some(f => getImageType(f.file.name) === 'person'))
+        issues.push('These look like person/author images. Switch Workflow type to "Person / Author Profile".');
       if (workflow === 'video-thumbnail' && state.files.length !== 2)
         issues.push(`This workflow requires exactly 2 images (found ${state.files.length}).`);
       if (workflow === 'video-thumbnail' && state.files.length) {
@@ -509,7 +546,7 @@
             <span class="pill">${type.toUpperCase()}</span>
             <span class="pill">${city || 'CITY ?'}</span>
           </div>
-          <small>Service: ${escapeHtml(service || '❌ not detected')}</small>
+          <small>Service: ${escapeHtml(type === 'person' ? 'n/a (person profile)' : (service || '❌ not detected'))}</small>
           <small>${entry.processedName ? `Output: ${escapeHtml(entry.processedName)}` : 'Pending'}</small>
           <small>${entry.lastMessage ? escapeHtml(entry.lastMessage) : 'Metadata not written yet'}</small>`;
         const actions = document.createElement('div');
@@ -628,6 +665,12 @@
       renderFiles(); computeMetadataPreview(); setStatus('info', 'Files cleared.');
     }
     function loadDemoValues() {
+      if (isPersonWorkflow()) {
+        els.targetUrl.value = PERSON_PROFILES[0].targetUrl;
+        els.copyrightYear.value = '2026';
+        computeMetadataPreview(); setStatus('info', 'Demo values loaded (person profile).');
+        return;
+      }
       els.workflowType.value = 'city-paa';
       els.targetUrl.value = 'https://phxhomeremodeling.com/tempe-bathroom-remodeling/';
       els.copyrightYear.value = '2026';
@@ -646,6 +689,11 @@
     $('loadDemoBtn').addEventListener('click', loadDemoValues);
     els.fileInput.addEventListener('change', (e) => addFiles(e.target.files));
     ['workflowType', 'targetUrl', 'copyrightYear'].forEach(id => $(id).addEventListener('input', computeMetadataPreview));
+    els.workflowType.addEventListener('change', () => {
+      // Pre-fill the person's target URL if the field is empty.
+      if (isPersonWorkflow() && !els.targetUrl.value.trim()) els.targetUrl.value = PERSON_PROFILES[0].targetUrl;
+      renderFiles(); computeMetadataPreview();
+    });
     els.dropzone.addEventListener('dragover', (e) => { e.preventDefault(); els.dropzone.classList.add('drag'); });
     els.dropzone.addEventListener('dragleave', () => els.dropzone.classList.remove('drag'));
     els.dropzone.addEventListener('drop', (e) => { e.preventDefault(); els.dropzone.classList.remove('drag'); addFiles(e.dataTransfer.files); });
