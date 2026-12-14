@@ -658,6 +658,39 @@
       URL.revokeObjectURL(url);
       return new File([blob], file.name.replace(/\.png$/i, '.jpg'), { type: 'image/jpeg' });
     }
+    // NEW: the image service rejects uploads over ~24 MB (base64 inflates the
+    // request by a third), and Imgur caps photos at 20 MB. Anything over
+    // MAX_UPLOAD_BYTES is resized to MAX_EDGE_PX on its long edge and
+    // re-encoded, stepping quality down until it fits. Original EXIF is
+    // dropped, which is fine because the service writes fresh metadata.
+    const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+    const MAX_EDGE_PX = 4000;
+    async function shrinkIfLarge(file) {
+      if (file.size <= MAX_UPLOAD_BYTES) return { file, note: '' };
+      const url = URL.createObjectURL(file);
+      try {
+        const img = document.createElement('img');
+        await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = url; });
+        const scale = Math.min(1, MAX_EDGE_PX / Math.max(img.naturalWidth, img.naturalHeight));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.naturalWidth * scale);
+        canvas.height = Math.round(img.naturalHeight * scale);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        let blob = null;
+        for (const q of [0.9, 0.85, 0.8, 0.7, 0.6]) {
+          blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', q));
+          if (blob && blob.size <= MAX_UPLOAD_BYTES) break;
+        }
+        if (!blob) return { file, note: '' };
+        const mb = (n) => (n / 1048576).toFixed(1);
+        return {
+          file: new File([blob], file.name, { type: 'image/jpeg' }),
+          note: `Resized ${mb(file.size)} MB -> ${mb(blob.size)} MB (${canvas.width}x${canvas.height})`
+        };
+      } finally { URL.revokeObjectURL(url); }
+    }
     async function fileToBase64(file) {
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -668,12 +701,18 @@
     }
     async function addFiles(fileList) {
       const files = Array.from(fileList).filter(f => /jpe?g|png/i.test(f.type) || /\.(jpe?g|png)$/i.test(f.name));
-      const existing = new Set(state.files.map(v => `${v.file.name}_${v.file.size}`));
+      const existing = new Set(state.files.map(v => v.sourceKey || `${v.file.name}_${v.file.size}`));
       for (const file of files) {
-        const converted = await convertToJpeg(file);
-        const key = `${converted.name}_${converted.size}`;
+        const key = `${file.name}_${file.size}`;
         if (existing.has(key)) continue;
-        state.files.push({ file: converted, previewUrl: URL.createObjectURL(converted), processedBlob: null, processedName: '', lastMessage: file.type.includes('png') ? 'Converted PNG -> JPG' : 'Queued' });
+        existing.add(key);
+        setStatus('info', `Preparing ${file.name}...`);
+        const converted = await convertToJpeg(file);
+        const { file: ready, note } = await shrinkIfLarge(converted);
+        const msgs = [];
+        if (file.type.includes('png')) msgs.push('Converted PNG -> JPG');
+        if (note) msgs.push(note);
+        state.files.push({ file: ready, sourceKey: key, previewUrl: URL.createObjectURL(ready), processedBlob: null, processedName: '', lastMessage: msgs.join(' | ') || 'Queued' });
       }
       renderFiles(); computeMetadataPreview();
       setStatus('info', `${state.files.length} image(s) loaded.`);
