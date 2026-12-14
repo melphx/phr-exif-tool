@@ -92,6 +92,7 @@
               <option value="brand-paa">Brand PAA (6 images)</option>
               <option value="video-thumbnail">Video Thumbnail (2 images)</option>
               <option value="person-profile">Person / Author Profile (e.g. Jeremy Maher wiki)</option>
+              <option value="brand-wiki">Brand Wiki: Phoenix Home Remodeling (phr-wiki-1 to 6)</option>
             </select>
           </label>
           <label>Copyright year
@@ -192,7 +193,7 @@
             Choose images
             <input id="fileInput" type="file" accept="image/jpeg,.jpg,.jpeg,image/png,.png" multiple hidden />
           </label>
-          <div class="hint" style="margin-top:12px;">Person / Author Profile accepts any number of images whose filenames contain the person's name (e.g. jeremy-maher-with-family.jpeg). City PAA / Brand PAA expects 6 images. Video Thumbnail expects 2 images: one Portrait and one Landscape, each using a different keyword variation (e.g. Remodeling Contractor and Renovation Contractor).</div>
+          <div class="hint" style="margin-top:12px;">Brand Wiki expects phr-wiki-1 to phr-wiki-6 (plus optional phr-wiki-1-vertical for Pinterest). Person / Author Profile accepts any number of images whose filenames contain the person's name (e.g. jeremy-maher-with-family.jpeg). City PAA / Brand PAA expects 6 images. Video Thumbnail expects 2 images: one Portrait and one Landscape, each using a different keyword variation (e.g. Remodeling Contractor and Renovation Contractor).</div>
         </div>
         <div class="row" style="margin-top:14px;">
           <button class="btn secondary" id="clearFilesBtn">Clear images</button>
@@ -248,6 +249,46 @@
       return PERSON_PROFILES.find(p => n.includes(normalizeForMatch(p.name))) || null;
     }
     const isPersonWorkflow = () => els.workflowType.value === 'person-profile';
+    // NEW: brand wiki campaigns. Filenames are numbered slots ("phr-wiki-1" to
+    // "phr-wiki-6", optional "phr-wiki-1-vertical" for Pinterest) with no words
+    // in them, so each slot gets a fixed headline built from the campaign's
+    // keyword list. Every headline pairs the name with Chandler, Arizona,
+    // because a similarly named company exists in another state.
+    const WIKI_CAMPAIGNS = [
+      {
+        id: 'phr-wiki',
+        label: 'Phoenix Home Remodeling Wiki',
+        pattern: /^phr[\s_-]*wiki[\s_-]*(\d+)(?:[\s_-]*(vertical))?$/i,
+        city: 'Chandler',
+        zip: '85226', // HQ: 6700 W Chicago St #1, Chandler, AZ 85226
+        targetUrl: 'https://phoenixhomeremodeling.wiki',
+        slots: 6,
+        headlines: {
+          1: 'Phoenix Home Remodeling | Design-Build Remodeling in Chandler, Arizona',
+          2: 'Phoenix Home Remodeling Chandler AZ | Design-Build Kitchen and Bathroom Remodeling',
+          3: 'Phoenix Home Remodeling Chandler Arizona | Design-Build Remodeling Company',
+          4: 'CMC Group Ventures, Inc. DBA Phoenix Home Remodeling | Chandler, Arizona',
+          5: 'Who is Phoenix Home Remodeling? | Design-Build Remodeler in Chandler, Arizona',
+          6: 'Phoenix Home Remodeling | Arizona ROC License #313636 | Chandler, Arizona'
+        }
+      }
+    ];
+    const isWikiWorkflow = () => els.workflowType.value === 'brand-wiki';
+    function getWikiImage(fileName) {
+      const base = stripExtension(String(fileName || '')).trim();
+      for (const campaign of WIKI_CAMPAIGNS) {
+        const m = base.match(campaign.pattern);
+        if (m) return { campaign, slot: Number(m[1]), vertical: !!m[2] };
+      }
+      return null;
+    }
+    // Default target URL for the selected workflow (used to pre-fill the field).
+    function getWorkflowDefaultUrl() {
+      if (isWikiWorkflow()) return WIKI_CAMPAIGNS[0].targetUrl;
+      if (isPersonWorkflow()) return PERSON_PROFILES[0].targetUrl;
+      return '';
+    }
+    const KNOWN_DEFAULT_URLS = () => [...WIKI_CAMPAIGNS, ...PERSON_PROFILES].map(p => p.targetUrl);
     const DEVICES = [
       { make: 'Apple', model: 'iPhone 11' },
       { make: 'Apple', model: 'iPhone 13' },
@@ -301,6 +342,8 @@
       }).join(' ');
     }
     function buildHeadline(fileName) {
+      const wiki = getWikiImage(fileName);
+      if (wiki && wiki.campaign.headlines[wiki.slot]) return wiki.campaign.headlines[wiki.slot];
       const base = humanizeSlug(cleanName(fileName));
       const branded = `${base} | Phoenix Home Remodeling`;
       return branded.length <= 256 ? branded : base;
@@ -309,6 +352,7 @@
     // "Who is the best ..." phrasing. Sample accepted: "Best remodeling contractor in Phoenix"
     function getImageType(fileName) {
       const name = normalizeForMatch(fileName);
+      if (getWikiImage(fileName)) return 'wiki';
       if (isPersonWorkflow() && getPersonFromFile(fileName)) return 'person';
       if (name.includes('thumbnail')) return 'thumbnail';
       // FIX: thumbnails don't always carry the word "thumbnail". Portrait /
@@ -365,6 +409,8 @@
     }
     // FIX: added startsWith check so city at the beginning of a filename is detected
     function getCityFromFile(fileName) {
+      const wiki = getWikiImage(fileName);
+      if (wiki) return wiki.campaign.city;
       const normalized = normalizeForMatch(fileName);
       const cities = getKnownCities();
       for (const city of cities) {
@@ -452,6 +498,16 @@
         lng: +(base.lng + (Math.random() - 0.5) * 0.01).toFixed(6)
       };
     }
+    // Wiki campaigns pin GPS to the HQ ZIP instead of any ZIP in the city.
+    function getCoordsForFile(fileName, city) {
+      const wiki = getWikiImage(fileName);
+      const pinned = wiki && wiki.campaign.zip ? getZipLookup()[wiki.campaign.zip] : null;
+      if (pinned) return {
+        lat: +(pinned.lat + (Math.random() - 0.5) * 0.01).toFixed(6),
+        lng: +(pinned.lng + (Math.random() - 0.5) * 0.01).toFixed(6)
+      };
+      return getRandomCoordsForCity(city);
+    }
     function getFirstUploadedFileName() { return state.files.length ? state.files[0].file.name : ''; }
     function getValidationStatus(fileName) {
       const city = getCityFromFile(fileName);
@@ -471,7 +527,7 @@
       els.previewCaption.textContent = els.targetUrl.value.trim() || '—';
       els.previewCopyright.textContent = fn ? buildCopyright(fn) : placeholder;
       const city = fn ? getCityFromFile(fn) : '';
-      const coords = city ? getRandomCoordsForCity(city) : null;
+      const coords = city ? getCoordsForFile(fn, city) : null;
       els.previewGps.textContent = coords ? `${coords.lat}, ${coords.lng}` : placeholder;
       els.previewFilename.textContent = fn || placeholder;
     }
@@ -489,6 +545,25 @@
             issues.push(`Person workflow: filename must contain a known person's name (${PERSON_PROFILES.map(p => p.name).join(', ')}): ${entry.file.name}`);
         }
       }
+      if (workflow === 'brand-wiki') {
+        const campaign = WIKI_CAMPAIGNS[0];
+        const seen = new Map();
+        for (const entry of state.files) {
+          const wiki = getWikiImage(entry.file.name);
+          if (!wiki) { issues.push(`Brand Wiki: filename must be phr-wiki-1 to phr-wiki-${campaign.slots} (optional -vertical): ${entry.file.name}`); continue; }
+          if (wiki.slot < 1 || wiki.slot > campaign.slots) issues.push(`Brand Wiki: image number must be 1 to ${campaign.slots}: ${entry.file.name}`);
+          const key = `${wiki.slot}${wiki.vertical ? '-vertical' : ''}`;
+          if (seen.has(key)) issues.push(`Brand Wiki: duplicate image phr-wiki-${key} (${seen.get(key)} and ${entry.file.name})`);
+          seen.set(key, entry.file.name);
+        }
+        const missing = [];
+        for (let n = 1; n <= campaign.slots; n++) if (!seen.has(String(n))) missing.push(`phr-wiki-${n}`);
+        if (missing.length) issues.push(`Brand Wiki: missing ${missing.join(', ')}.`);
+        if (!/phoenixhomeremodeling\.wiki/i.test(els.targetUrl.value))
+          issues.push(`Brand Wiki: target URL should be ${campaign.targetUrl}`);
+      }
+      if (workflow !== 'brand-wiki' && state.files.some(f => getImageType(f.file.name) === 'wiki'))
+        issues.push('These look like brand wiki images (phr-wiki-#). Switch Workflow type to "Brand Wiki: Phoenix Home Remodeling".');
       if (workflow !== 'person-profile' && state.files.some(f => getImageType(f.file.name) === 'person'))
         issues.push('These look like person/author images. Switch Workflow type to "Person / Author Profile".');
       if (workflow === 'video-thumbnail' && state.files.length !== 2)
@@ -546,7 +621,7 @@
             <span class="pill">${type.toUpperCase()}</span>
             <span class="pill">${city || 'CITY ?'}</span>
           </div>
-          <small>Service: ${escapeHtml(type === 'person' ? 'n/a (person profile)' : (service || '❌ not detected'))}</small>
+          <small>Service: ${escapeHtml(type === 'person' ? 'n/a (person profile)' : type === 'wiki' ? 'n/a (brand wiki)' : (service || '❌ not detected'))}</small>
           <small>${entry.processedName ? `Output: ${escapeHtml(entry.processedName)}` : 'Pending'}</small>
           <small>${entry.lastMessage ? escapeHtml(entry.lastMessage) : 'Metadata not written yet'}</small>`;
         const actions = document.createElement('div');
@@ -628,7 +703,7 @@
           const city = getCityFromFile(entry.file.name);
           const device = getRandomDevice();
           const date = getRandomDate();
-          const coords = getRandomCoordsForCity(city);
+          const coords = getCoordsForFile(entry.file.name, city);
           const copyright = buildCopyright(entry.file.name);
           const response = await fetch(FUNCTION_URL, {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -665,10 +740,10 @@
       renderFiles(); computeMetadataPreview(); setStatus('info', 'Files cleared.');
     }
     function loadDemoValues() {
-      if (isPersonWorkflow()) {
-        els.targetUrl.value = PERSON_PROFILES[0].targetUrl;
+      if (isPersonWorkflow() || isWikiWorkflow()) {
+        els.targetUrl.value = getWorkflowDefaultUrl();
         els.copyrightYear.value = '2026';
-        computeMetadataPreview(); setStatus('info', 'Demo values loaded (person profile).');
+        computeMetadataPreview(); setStatus('info', 'Demo values loaded.');
         return;
       }
       els.workflowType.value = 'city-paa';
@@ -690,8 +765,11 @@
     els.fileInput.addEventListener('change', (e) => addFiles(e.target.files));
     ['workflowType', 'targetUrl', 'copyrightYear'].forEach(id => $(id).addEventListener('input', computeMetadataPreview));
     els.workflowType.addEventListener('change', () => {
-      // Pre-fill the person's target URL if the field is empty.
-      if (isPersonWorkflow() && !els.targetUrl.value.trim()) els.targetUrl.value = PERSON_PROFILES[0].targetUrl;
+      // Pre-fill the workflow's target URL when the field is empty or still holds
+      // another workflow's default (so a Jeremy URL never leaks into a PHR batch).
+      const current = els.targetUrl.value.trim();
+      const def = getWorkflowDefaultUrl();
+      if (def && (!current || KNOWN_DEFAULT_URLS().includes(current))) els.targetUrl.value = def;
       renderFiles(); computeMetadataPreview();
     });
     els.dropzone.addEventListener('dragover', (e) => { e.preventDefault(); els.dropzone.classList.add('drag'); });
